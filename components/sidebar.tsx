@@ -2,10 +2,12 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useTransition } from "react";
 import { signOut } from "@/app/actions/auth";
 import {
   ScrollText,
   LogOut,
+  Loader2,
   Home,
   FolderOpen,
   User,
@@ -129,6 +131,8 @@ export function NavSidebar() {
   const userData = useUser();
   const { state, toggleSidebar, isMobile } = useSidebar();
   const pathname = usePathname();
+  // Must stay above the early returns below (rules of hooks).
+  const [isSigningOut, startSignOut] = useTransition();
 
   const isExpanded = state === "expanded";
 
@@ -175,8 +179,10 @@ export function NavSidebar() {
     }
   };
 
-  const handleSignOut = async () => {
-    await signOut();
+  const handleSignOut = () => {
+    startSignOut(async () => {
+      await signOut();
+    });
   };
 
   return (
@@ -300,10 +306,16 @@ export function NavSidebar() {
             <button
               type="button"
               onClick={handleSignOut}
+              disabled={isSigningOut}
               aria-label="Log out"
-              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-border text-muted-foreground transition-colors duration-200 ease-out hover:bg-accent hover:text-foreground ${revealText} translate-x-0!`}
+              aria-busy={isSigningOut}
+              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-border text-muted-foreground transition-colors duration-200 ease-out hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-70 ${revealText} translate-x-0!`}
             >
-              <LogOut size={16} />
+              {isSigningOut ? (
+                <Loader2 size={16} className="animate-spin" />
+              ) : (
+                <LogOut size={16} />
+              )}
             </button>
           </SidebarMenuItem>
         </SidebarMenu>

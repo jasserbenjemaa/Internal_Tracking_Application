@@ -15,8 +15,17 @@ import { Button } from "@/components/ui/button";
 import { signIn, type ActionResponse } from "@/app/actions/auth";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
-import { useActionState, useState } from "react";
+import { startTransition, useActionState, useState } from "react";
 import { toast } from "sonner";
+
+// Matches the accounts created first by the seed script.
+const DEMO_PASSWORD = "password123";
+
+const DEMO_ACCOUNTS = [
+  { label: "Unit Manager", email: "unit.manager.0@company.com" },
+  { label: "Engagement Manager", email: "engagement.manager.0@company.com" },
+  { label: "Consultant", email: "consultant.0@company.com" },
+] as const;
 
 const initialState: ActionResponse = {
   success: false,
@@ -46,6 +55,17 @@ export function SignInCard() {
       };
     }
   }, initialState);
+
+  // Runs the same action as the form, with preset credentials.
+  const loginAsDemo = (email: string) => {
+    const formData = new FormData();
+    formData.set("email", email);
+    formData.set("password", DEMO_PASSWORD);
+    startTransition(() => {
+      formAction(formData);
+    });
+  };
+
   return (
     <Card className="w-full max-w-sm gap-4">
       <form action={formAction}>
@@ -123,6 +143,9 @@ export function SignInCard() {
                 {state.errors.email[0]}
               </p>
             )}
+            {state && !state.success && state.message && !state.errors && (
+              <p className="text-sm text-red-500">{state.message}</p>
+            )}
           </div>
         </CardContent>
         <CardFooter className="flex-col gap-2">
@@ -135,6 +158,25 @@ export function SignInCard() {
           </Button>
         </CardFooter>
       </form>
+
+      {process.env.NEXT_PUBLIC_SHOW_DEMO_LOGINS === "true" && (
+        <CardFooter className="flex-col gap-2 pt-0">
+          <DottedSeparator className="p-3" />
+          <p className="text-sm text-muted-foreground">Or try a demo account</p>
+          {DEMO_ACCOUNTS.map((acc) => (
+            <Button
+              key={acc.email}
+              type="button"
+              variant="outline"
+              className="w-full h-8"
+              disabled={isPending}
+              onClick={() => loginAsDemo(acc.email)}
+            >
+              Continue as {acc.label}
+            </Button>
+          ))}
+        </CardFooter>
+      )}
     </Card>
   );
 }

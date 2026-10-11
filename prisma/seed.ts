@@ -25,21 +25,21 @@ const prisma = new PrismaClient({ adapter });
 // style and because later rows depend on earlier ones' ids/dates) — expect
 // the run to take a while. Dial the constants below down if that's a
 // problem, or ask for a batched/parallel version.
-const NUM_UNIT_MANAGERS = 6;
-const NUM_PROJECTS = 15;
-const EMS_PER_PROJECT = 7;
-const CONSULTANTS_PER_EM = 8;
-const ROWS_PER_EM = 8;
+const NUM_UNIT_MANAGERS = 1;
+const NUM_PROJECTS = 2;
+const EMS_PER_PROJECT = 5;
+const CONSULTANTS_PER_EM = 10;
+const ROWS_PER_EM = 6;
 
 // Consultants who exist but aren't currently staffed on a project (no
 // Assignment row) — every real org has people on the bench between
 // engagements.
-const NUM_BENCH_CONSULTANTS = 20;
+const NUM_BENCH_CONSULTANTS = 2;
 
 // Fraction of consultants who pick up a *second*, lighter assignment on
 // another project. Assignment's unique constraint is [userId, projectId],
 // not per-user, so this is legal.
-const CROSS_PROJECT_ASSIGNMENT_RATE = 0.15;
+const CROSS_PROJECT_ASSIGNMENT_RATE = 0.2;
 
 // "Manually-created" sheets with no project — the schema comment on Sheet
 // calls these out explicitly (NULL projectId never collides with the
