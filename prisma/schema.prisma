@@ -176,4 +176,10 @@ enum SheetKind {
   IQA
 }
 
+model DashboardCalculation {
+  key       String   @id
+  data      Json
+  updatedAt DateTime @updatedAt
+}
+
 

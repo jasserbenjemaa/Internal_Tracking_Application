@@ -11,7 +11,7 @@ import {
 } from "@/components/ui/tooltip";
 import { DayButton } from "react-day-picker";
 import { enUS } from "date-fns/locale";
-import { getProjectDeliveries } from "@/app/actions/projects";
+import { getProjectDeliveries, type ProjectDelivery } from "@/app/actions/projects";
 import type { ProjectStatus } from "@/app/generated/prisma/enums";
 
 // One event per project delivery date, built from real data instead of
@@ -130,29 +130,40 @@ function CalendarDayButton(
   );
 }
 
-function CalendarDemo() {
+function mapProjectsToEvents(projects: ProjectDelivery[]): CalendarEvent[] {
+  return projects.map((p) => {
+    const deliveryDate = new Date(p.deliveryDate);
+    return {
+      date: deliveryDate,
+      title: `${p.name} — delivery`,
+      color: colorForProject(p.status, deliveryDate),
+    };
+  });
+}
+
+function CalendarDemo({
+  initialProjects,
+  initialError,
+}: {
+  initialProjects?: ProjectDelivery[];
+  initialError?: string | null;
+} = {}) {
   const [date, setDate] = React.useState<Date | undefined>(new Date());
-  const [events, setEvents] = React.useState<CalendarEvent[]>([]);
-  const [loading, setLoading] = React.useState(true);
-  const [error, setError] = React.useState<string | null>(null);
+  const [events, setEvents] = React.useState<CalendarEvent[]>(() =>
+    initialProjects ? mapProjectsToEvents(initialProjects) : [],
+  );
+  const [loading, setLoading] = React.useState(!initialProjects);
+  const [error, setError] = React.useState<string | null>(initialError ?? null);
 
   React.useEffect(() => {
+    if (initialProjects) return;
     let cancelled = false;
 
     getProjectDeliveries()
       .then((result) => {
         if (cancelled) return;
         if (result.success) {
-          setEvents(
-            result.projects.map((p) => {
-              const deliveryDate = new Date(p.deliveryDate);
-              return {
-                date: deliveryDate,
-                title: `${p.name} — delivery`,
-                color: colorForProject(p.status, deliveryDate),
-              };
-            }),
-          );
+          setEvents(mapProjectsToEvents(result.projects));
         } else {
           setError(result.error);
         }
@@ -167,7 +178,7 @@ function CalendarDemo() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [initialProjects]);
 
   return (
     <Card className="h-full rounded-2xl border-border/60 shadow-sm">

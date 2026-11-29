@@ -5,6 +5,7 @@ import { db } from "@/lib/db";
 import { projectSheetName } from "@/lib/sheet-naming";
 import { getSession } from "@/lib/auth";
 import type { TaskStatus, SheetKind } from "@/app/generated/prisma/enums";
+import { onSheetSavedIncremental, onSheetDeletedIncremental } from "@/lib/dashboard-metrics";
 
 export type SavedColumn = { id: string; title: string; width?: number };
 export type SavedRow = Record<string, string>;
@@ -208,13 +209,18 @@ export async function saveSheet(
     where: { id: sheetId },
     update: { columns, rows },
     create: { id: sheetId, columns, rows },
-    select: { projectId: true },
+    select: { projectId: true, kind: true },
   });
 
   // Only project-linked sheets drive Task rows — a standalone sheet
   // (projectId: null) has no Project to attach Tasks to.
   if (sheet.projectId) {
     await syncSheetRowsToTasks(sheet.projectId, rows);
+  }
+
+  // Incrementally update saved calculations for Progress sheet
+  if (sheet.kind === "PROGRESS") {
+    await onSheetSavedIncremental(sheetId, sheet.projectId, rows as any);
   }
 }
 
@@ -426,7 +432,7 @@ export async function deleteSheet(sheetId: string) {
 
   const sheet = await db.sheet.findUnique({
     where: { id: sheetId },
-    select: { projectId: true },
+    select: { projectId: true, kind: true },
   });
   if (!sheet) return;
 
@@ -435,6 +441,10 @@ export async function deleteSheet(sheetId: string) {
       "This sheet is linked to an active project and can't be deleted. " +
         "Delete the project first.",
     );
+  }
+
+  if (sheet.kind === "PROGRESS") {
+    await onSheetDeletedIncremental(sheetId);
   }
 
   await db.sheet.delete({ where: { id: sheetId } });

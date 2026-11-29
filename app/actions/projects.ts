@@ -4,6 +4,16 @@ import { revalidatePath } from "next/cache";
 import { db } from "@/lib/db";
 import type { ProjectStatus } from "@/features/projects-columns";
 import { createSheetsForProject, renameSheetForProject } from "./sheet";
+import {
+  getCachedGlobalPipelineStats,
+  getCachedActiveProjectProgress,
+  getCachedProjectStatusOverview,
+  getCachedProjectStatusCounts,
+  getCachedProjectStatusHealth,
+  onProjectCreatedIncremental,
+  onProjectUpdatedIncremental,
+  onProjectDeletedIncremental,
+} from "@/lib/dashboard-metrics";
 
 // Update this if the projects table lives at a different route.
 const PROJECTS_PATH = "/projects";
@@ -67,27 +77,13 @@ export type ProjectStatusStat = {
 };
 
 // Header KPI widget ("Project management analytics"): count of projects
-// per status.
+// per status. Pulled directly from saved calculations for maximum speed.
 export async function getProjectStatusOverview(): Promise<
   | { success: true; stats: ProjectStatusStat[] }
   | { success: false; error: string }
 > {
   try {
-    const statuses: ProjectStatus[] = [
-      "PLANNED",
-      "ACTIVE",
-      "ON_HOLD",
-      "COMPLETED",
-    ];
-
-    const stats = await Promise.all(
-      statuses.map(async (status) => {
-        const count = await db.project.count({ where: { status } });
-        return { status, count };
-      }),
-    );
-
-    return { success: true, stats };
+    return await getCachedProjectStatusOverview();
   } catch (error) {
     console.error("Failed to fetch project status overview", error);
     return {
@@ -134,53 +130,14 @@ async function computeProjectProgress(projectId: string): Promise<number> {
 }
 
 // "Project progress" widget: % of a project's sheet rows whose status
-// column is "Delivered", for each ACTIVE project. This reads the sheet
-// data itself (Sheet.rows, a JSON blob keyed by column id) rather than
-// the Task table, since the sheet — not Task — is where line items and
-// their delivery status actually live in this app. Projects with no
-// sheet, or a sheet with no rows, are omitted.
+// column is "Delivered", for each ACTIVE project.
+// Pulled from saved calculations; incrementally updated on changes.
 export async function getActiveProjectProgress(): Promise<
   | { success: true; projects: ProjectProgressItem[] }
   | { success: false; error: string }
 > {
   try {
-    const projects = await db.project.findMany({
-      where: { status: "ACTIVE" },
-      select: {
-        id: true,
-        name: true,
-        // A project now has three sheets (Progress + ITS + IQA); this
-        // widget only cares about delivery progress, which lives on the
-        // Progress one.
-        sheets: {
-          where: { kind: "PROGRESS" },
-          take: 1,
-          select: { rows: true },
-        },
-      },
-    });
-
-    const withProgress = projects
-      .filter(
-        (p) =>
-          p.sheets[0] &&
-          Array.isArray(p.sheets[0].rows) &&
-          p.sheets[0].rows.length > 0,
-      )
-      .map((p) => {
-        const rows = p.sheets[0].rows as Record<string, string>[];
-        const delivered = rows.filter(
-          (r) => r[DELIVERY_STATUS_COLUMN_ID] === DELIVERED_VALUE,
-        ).length;
-        return {
-          id: p.id,
-          name: p.name,
-          value: Math.round((delivered / rows.length) * 100),
-        };
-      })
-      .sort((a, b) => b.value - a.value);
-
-    return { success: true, projects: withProgress };
+    return await getCachedActiveProjectProgress();
   } catch (error) {
     console.error("Failed to fetch active project progress", error);
     return {
@@ -231,38 +188,13 @@ function deriveProjectHealth(
 }
 
 // "Project status" donut: every project bucketed into On track / At risk
-// / Delayed / Completed (see deriveProjectHealth for the rule).
+// / Delayed / Completed. Pulled directly from saved calculations.
 export async function getProjectStatusHealth(): Promise<
   | { success: true; total: number; counts: ProjectHealthCount[] }
   | { success: false; error: string }
 > {
   try {
-    const projects = await db.project.findMany({
-      select: { status: true, deliveryDate: true },
-    });
-
-    const tally: Record<ProjectHealth, number> = {
-      ON_TRACK: 0,
-      AT_RISK: 0,
-      DELAYED: 0,
-      COMPLETED: 0,
-    };
-
-    for (const p of projects) {
-      const health = deriveProjectHealth(p.status, p.deliveryDate);
-      tally[health] += 1;
-    }
-
-    const order: ProjectHealth[] = [
-      "ON_TRACK",
-      "AT_RISK",
-      "DELAYED",
-      "COMPLETED",
-    ];
-    const counts = order.map((health) => ({ health, count: tally[health] }));
-    const total = projects.length;
-
-    return { success: true, total, counts };
+    return await getCachedProjectStatusHealth();
   } catch (error) {
     console.error("Failed to fetch project status health", error);
     return {
@@ -279,30 +211,13 @@ export type ProjectStatusCount = {
 
 // "Project management analytics" header widget: count of projects per
 // literal enum status (PLANNED / ACTIVE / ON_HOLD / COMPLETED).
+// Pulled directly from saved calculations.
 export async function getProjectStatusCounts(): Promise<
   | { success: true; total: number; counts: ProjectStatusCount[] }
   | { success: false; error: string }
 > {
   try {
-    const grouped = await db.project.groupBy({
-      by: ["status"],
-      _count: { _all: true },
-    });
-
-    const byStatus = new Map(grouped.map((g) => [g.status, g._count._all]));
-    const statuses: ProjectStatus[] = [
-      "PLANNED",
-      "ACTIVE",
-      "ON_HOLD",
-      "COMPLETED",
-    ];
-    const counts = statuses.map((status) => ({
-      status,
-      count: byStatus.get(status) ?? 0,
-    }));
-    const total = counts.reduce((sum, c) => sum + c.count, 0);
-
-    return { success: true, total, counts };
+    return await getCachedProjectStatusCounts();
   } catch (error) {
     console.error("Failed to fetch project status counts", error);
     return {
@@ -331,6 +246,9 @@ export async function createProject(input: {
         deliveryDate: input.deliveryDate ?? null,
       },
     });
+
+    // Incrementally update saved dashboard calculations with the new project
+    await onProjectCreatedIncremental(project);
 
     // Every project gets exactly one sheet of each kind: a Progress
     // sheet ("FiAv-{project name}"), an ITS sheet
@@ -382,6 +300,11 @@ export async function updateProject(
   }
 
   try {
+    const oldProject = await db.project.findUnique({
+      where: { id },
+      select: { id: true, name: true, status: true, deliveryDate: true },
+    });
+
     const project = await db.project.update({
       where: { id },
       data: {
@@ -390,6 +313,11 @@ export async function updateProject(
         deliveryDate: input.deliveryDate ?? null,
       },
     });
+
+    // Incrementally adjust saved dashboard calculations
+    if (oldProject) {
+      await onProjectUpdatedIncremental(oldProject, project);
+    }
 
     // Keep all three sheet tabs ("FiAv-{name}", "FiAv-{name} — ITS", and
     // "FiAv-{name} — IQA") in sync with the project.
@@ -424,6 +352,9 @@ export async function updateProject(
 
 export async function deleteProject(id: string) {
   try {
+    // Incrementally remove project from saved calculations
+    await onProjectDeletedIncremental(id);
+
     // Sheet.projectId is a nullable FK with onDelete: SetNull, so this
     // detaches (does not delete) all three of the project's sheets —
     // Progress, ITS, and IQA. Each becomes deletable afterwards via
@@ -449,41 +380,7 @@ export async function getGlobalPipelineStats(): Promise<
   | { success: false; error: string }
 > {
   try {
-    // Fetch all Progress sheets for the global KPI view. Scoped by kind
-    // now that ITS and IQA sheets (app/actions/its-sheet.ts,
-    // app/actions/iqa-sheet.ts) live in this same table — their rows use
-    // different column ids ("itsStatus"/"iqaStatus", not
-    // "statusLLTDate") so they'd have been skipped below anyway, but
-    // filtering explicitly is clearer than relying on that.
-    const sheets = await db.sheet.findMany({
-      where: { kind: "PROGRESS" },
-      select: { rows: true },
-    });
-
-    let total = 0;
-    const tally: Record<string, number> = {};
-
-    for (const sheet of sheets) {
-      if (!Array.isArray(sheet.rows)) continue;
-
-      const rows = sheet.rows as Record<string, string>[];
-      for (const row of rows) {
-        let status = row[DELIVERY_STATUS_COLUMN_ID];
-        if (!status) continue;
-
-        // Normalize any typos in the raw sheet data
-        if (status === "Out of scop") status = "Out of scope";
-
-        tally[status] = (tally[status] || 0) + 1;
-        total++;
-      }
-    }
-
-    const stats = Object.entries(tally)
-      .map(([label, count]) => ({ label, count }))
-      .sort((a, b) => b.count - a.count);
-
-    return { success: true, total, stats };
+    return await getCachedGlobalPipelineStats();
   } catch (error) {
     console.error("Failed to fetch global pipeline stats", error);
     return { success: false, error: "Failed to fetch global pipeline stats." };

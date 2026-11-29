@@ -66,30 +66,41 @@ function StatusItemSkeleton() {
   );
 }
 
-export default function StatusOverview() {
-  const [stages, setStages] = React.useState<Stage[] | null>(null);
-  const [error, setError] = React.useState<string | null>(null);
+function buildStages(stats: { status: ProjectStatus; count: number }[]): Stage[] {
+  const byStatus = new Map(stats.map((s) => [s.status, s]));
+  return STATUS_ORDER.map((status) => {
+    const meta = STATUS_META[status];
+    const stat = byStatus.get(status);
+    return {
+      label: meta.label,
+      icon: meta.icon,
+      fg: meta.fg,
+      count: stat?.count ?? 0,
+    };
+  });
+}
+
+export default function StatusOverview({
+  initialData,
+  initialError,
+}: {
+  initialData?: { status: ProjectStatus; count: number }[];
+  initialError?: string | null;
+} = {}) {
+  const [stages, setStages] = React.useState<Stage[] | null>(() =>
+    initialData ? buildStages(initialData) : null,
+  );
+  const [error, setError] = React.useState<string | null>(initialError ?? null);
 
   React.useEffect(() => {
+    if (initialData) return;
     let cancelled = false;
 
     getProjectStatusOverview()
       .then((result) => {
         if (cancelled) return;
         if (result.success) {
-          const byStatus = new Map(result.stats.map((s) => [s.status, s]));
-          setStages(
-            STATUS_ORDER.map((status) => {
-              const meta = STATUS_META[status];
-              const stat = byStatus.get(status);
-              return {
-                label: meta.label,
-                icon: meta.icon,
-                fg: meta.fg,
-                count: stat?.count ?? 0,
-              };
-            }),
-          );
+          setStages(buildStages(result.stats));
         } else {
           setError(result.error);
         }
@@ -102,7 +113,7 @@ export default function StatusOverview() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [initialData]);
 
   return (
     <Card className="rounded-2xl border-border/60 shadow-sm">

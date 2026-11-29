@@ -5,6 +5,7 @@ import { db } from "@/lib/db";
 import { getSession } from "@/lib/auth";
 import { syncTaskStatusToSheetRow } from "./sheet";
 import type { Task, TaskStatus } from "@/features/components/data-kanban";
+import { onTaskStatusChangedIncremental } from "@/lib/dashboard-metrics";
 
 async function requireCurrentUserId(): Promise<string> {
   const session = await getSession();
@@ -156,6 +157,7 @@ export async function updateTaskStatus(
       db.task.findUnique({
         where: { id: taskId },
         select: {
+          status: true,
           projectId: true,
           sheetRowId: true,
           assigneeLLRId: true,
@@ -173,6 +175,9 @@ export async function updateTaskStatus(
     // doesn't read the stale cell and flip this right back — see
     // syncTaskStatusToSheetRow in sheet.ts.
     await syncTaskStatusToSheetRow(task.projectId, task.sheetRowId, status);
+
+    // Incrementally adjust saved dashboard calculations without full recalculations
+    await onTaskStatusChangedIncremental(task.projectId, task.status, status);
 
     // Adjust to match wherever your task board route actually lives
     // (the error trace you shared showed app/(dashboard)/personal-sheet).

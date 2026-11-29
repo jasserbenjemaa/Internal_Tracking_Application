@@ -1,12 +1,20 @@
 import { Suspense } from "react";
-import KpiHeader from "@/components/analytics/header";
-import CalendarDemo from "@/components/analytics/calender";
-import ProjectStatus from "@/components/analytics/project-status";
-import ProjectProgress from "@/components/analytics/project-progress";
-import TaskDeliveryTrendSection from "@/components/analytics/task-delivery-trend-section";
+import KpiHeaderSection from "@/components/analytics/header-section";
 import PipelineDonutSection from "@/components/analytics/pipeline-donut-section";
+import CalendarSection from "@/components/analytics/calendar-section";
+import ProjectStatusSection from "@/components/analytics/project-status-section";
+import ProjectProgressSection from "@/components/analytics/project-progress-section";
+import TaskDeliveryTrendSection from "@/components/analytics/task-delivery-trend-section";
 import TeamSection from "@/components/analytics/team-section";
-import { Skeleton } from "@/components/ui/skeleton";
+import {
+  KpiHeaderSkeleton,
+  PipelineDonutSkeleton,
+  CalendarSkeleton,
+  ProjectStatusSkeleton,
+  ProjectProgressSkeleton,
+  TaskDeliveryTrendSkeleton,
+  TeamSectionSkeleton,
+} from "@/components/analytics/skeletons";
 
 export default function FullAnalyticsDashboard() {
   return (
@@ -18,33 +26,38 @@ export default function FullAnalyticsDashboard() {
             Browse, search, and manage all the KPIs in one place.
           </p>
         </div>
-        <KpiHeader />
+
+        <Suspense fallback={<KpiHeaderSkeleton />}>
+          <KpiHeaderSection />
+        </Suspense>
 
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-5">
           <div className="lg:col-span-3">
-            <Suspense
-              fallback={<Skeleton className="h-80 w-full rounded-2xl" />}
-            >
+            <Suspense fallback={<PipelineDonutSkeleton />}>
               <PipelineDonutSection />
             </Suspense>
           </div>
           <div className="lg:col-span-2">
-            <CalendarDemo />
+            <Suspense fallback={<CalendarSkeleton />}>
+              <CalendarSection />
+            </Suspense>
           </div>
         </div>
 
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-          <ProjectStatus />
-          <ProjectProgress />
+          <Suspense fallback={<ProjectStatusSkeleton />}>
+            <ProjectStatusSection />
+          </Suspense>
+          <Suspense fallback={<ProjectProgressSkeleton />}>
+            <ProjectProgressSection />
+          </Suspense>
         </div>
 
-        <Suspense
-          fallback={<Skeleton className="h-[340px] w-full rounded-2xl" />}
-        >
+        <Suspense fallback={<TaskDeliveryTrendSkeleton />}>
           <TaskDeliveryTrendSection />
         </Suspense>
 
-        <Suspense fallback={<Skeleton className="h-96 w-full rounded-2xl" />}>
+        <Suspense fallback={<TeamSectionSkeleton />}>
           <TeamSection />
         </Suspense>
       </div>

@@ -35,12 +35,36 @@ const HEALTH_ORDER: ProjectHealth[] = [
   "COMPLETED",
 ];
 
-export default function ProjectStatus() {
-  const [slices, setSlices] = React.useState<StatusSlice[] | null>(null);
-  const [total, setTotal] = React.useState(0);
-  const [error, setError] = React.useState<string | null>(null);
+function buildHealthSlices(
+  counts: { health: ProjectHealth; count: number }[],
+): StatusSlice[] {
+  const byHealth = new Map(counts.map((c) => [c.health, c.count]));
+  return HEALTH_ORDER.filter((health) => (byHealth.get(health) ?? 0) > 0).map(
+    (health) => ({
+      label: HEALTH_META[health].label,
+      fg: HEALTH_META[health].fg,
+      count: byHealth.get(health) ?? 0,
+    }),
+  );
+}
+
+export default function ProjectStatus({
+  initialData,
+  initialTotal,
+  initialError,
+}: {
+  initialData?: { health: ProjectHealth; count: number }[];
+  initialTotal?: number;
+  initialError?: string | null;
+} = {}) {
+  const [slices, setSlices] = React.useState<StatusSlice[] | null>(() =>
+    initialData ? buildHealthSlices(initialData) : null,
+  );
+  const [total, setTotal] = React.useState(initialTotal ?? 0);
+  const [error, setError] = React.useState<string | null>(initialError ?? null);
 
   React.useEffect(() => {
+    if (initialData) return;
     let cancelled = false;
 
     getProjectStatusHealth()
@@ -48,18 +72,7 @@ export default function ProjectStatus() {
         if (cancelled) return;
         if (result.success) {
           setTotal(result.total);
-          const byHealth = new Map(
-            result.counts.map((c) => [c.health, c.count]),
-          );
-          setSlices(
-            HEALTH_ORDER.filter(
-              (health) => (byHealth.get(health) ?? 0) > 0,
-            ).map((health) => ({
-              label: HEALTH_META[health].label,
-              fg: HEALTH_META[health].fg,
-              count: byHealth.get(health) ?? 0,
-            })),
-          );
+          setSlices(buildHealthSlices(result.counts));
         } else {
           setError(result.error);
         }
@@ -71,7 +84,7 @@ export default function ProjectStatus() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [initialData]);
 
   const chartConfig = React.useMemo(
     () =>
