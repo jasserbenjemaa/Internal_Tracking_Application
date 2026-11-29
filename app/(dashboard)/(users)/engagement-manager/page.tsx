@@ -1,8 +1,9 @@
+import { Suspense } from "react";
 import { UsersView } from "@/components/users-view";
 import { getProjects, getUserOptions, getUsers } from "@/lib/dal";
-import { Suspense } from "react";
+import { TableSkeleton } from "@/components/table-skeleton";
 
-export default async function EngagementManagersPage() {
+async function EngagementManagersContent() {
   const [users, projects, userOptions] = await Promise.all([
     getUsers(),
     getProjects(),
@@ -10,6 +11,19 @@ export default async function EngagementManagersPage() {
   ]);
 
   const visibleUsers = users.filter((user) => user.role !== "UNIT_MANAGER");
+
+  return (
+    <UsersView
+      users={visibleUsers}
+      projects={projects}
+      userOptions={userOptions}
+      fixedRole="ENGAGEMENT_MANAGER"
+      allowCreate={true}
+    />
+  );
+}
+
+export default function EngagementManagersPage() {
   return (
     <main>
       <div className="flex-1 p-6 flex flex-col gap-6">
@@ -19,14 +33,8 @@ export default async function EngagementManagersPage() {
             Browse and search all the engagement managers in one place.
           </p>
         </div>
-        <Suspense fallback={null}>
-          <UsersView
-            users={visibleUsers}
-            projects={projects}
-            userOptions={userOptions}
-            fixedRole="ENGAGEMENT_MANAGER"
-            allowCreate={true}
-          />
+        <Suspense fallback={<TableSkeleton columns={5} rows={8} hasTabs={true} />}>
+          <EngagementManagersContent />
         </Suspense>
       </div>
     </main>

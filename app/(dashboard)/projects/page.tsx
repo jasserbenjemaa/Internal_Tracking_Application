@@ -1,10 +1,16 @@
+import { Suspense } from "react";
 import { ProjectsView } from "@/components/projects-view";
 import { getCurrentUserProjects } from "@/lib/dal";
-import { Suspense } from "react";
-export const dynamic = "force-dynamic";
-const ProjectsPage = async () => {
-  const projects = (await getCurrentUserProjects()) ?? [];
+import { TableSkeleton } from "@/components/table-skeleton";
 
+export const dynamic = "force-dynamic";
+
+async function ProjectsTableLoader() {
+  const projects = (await getCurrentUserProjects()) ?? [];
+  return <ProjectsView projects={projects} />;
+}
+
+export default function ProjectsPage() {
   return (
     <main>
       <div className="flex-1 p-6 flex flex-col gap-6">
@@ -15,12 +21,10 @@ const ProjectsPage = async () => {
           </p>
         </div>
 
-        <Suspense fallback={null}>
-          <ProjectsView projects={projects} />
+        <Suspense fallback={<TableSkeleton columns={5} rows={7} />}>
+          <ProjectsTableLoader />
         </Suspense>
       </div>
     </main>
   );
-};
-
-export default ProjectsPage;
+}

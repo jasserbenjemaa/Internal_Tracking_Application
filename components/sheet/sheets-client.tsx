@@ -2,7 +2,7 @@
 
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import {
   createSheet as createProgressSheet,
   renameSheet as renameProgressSheet,
@@ -10,9 +10,11 @@ import {
 } from "@/app/actions/sheet";
 import type { RowData } from "@/components/sheet/sheet-table";
 import type { SizedGridColumn } from "@glideapps/glide-data-grid";
+import { SheetSkeleton } from "@/components/sheet/sheet-skeleton";
 
 const SheetTable = dynamic(() => import("@/components/sheet/sheet-table"), {
   ssr: false,
+  loading: () => <SheetSkeleton />,
 });
 
 // projectId is present (non-null) when this sheet belongs to a project.
@@ -230,13 +232,15 @@ export default function SheetsClient({
   return (
     <div className="flex flex-col h-svh">
       <div className="flex-1 min-h-0 p-2">
-        <SheetTable
-          key={sheetId}
-          sheetId={sheetId}
-          projectId={activeProjectId}
-          initialRows={initialRows}
-          defaultColumns={defaultColumns}
-        />
+        <Suspense fallback={<SheetSkeleton />}>
+          <SheetTable
+            key={sheetId}
+            sheetId={sheetId}
+            projectId={activeProjectId}
+            initialRows={initialRows}
+            defaultColumns={defaultColumns}
+          />
+        </Suspense>
       </div>
 
       <div className="flex items-center gap-1 border-t border-gray-200 bg-gray-50 px-2 py-1">

@@ -1,5 +1,5 @@
 import { Suspense } from "react";
-import { getHistory } from "@/lib/dal"; // adjust to your actual path
+import { getHistory } from "@/lib/dal";
 import {
   Table,
   TableBody,
@@ -11,6 +11,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { Briefcase, CalendarDays } from "lucide-react";
+import { TableSkeleton } from "@/components/table-skeleton";
 
 function formatDate(date: Date | null) {
   if (!date) return "Present";
@@ -37,7 +38,6 @@ function getDuration(start: Date, end: Date | null) {
   return parts.join(" ");
 }
 
-// adjust these keys to match your actual Project status enum
 const statusStyles: Record<string, string> = {
   ACTIVE: "bg-green-100 text-green-700 hover:bg-green-100",
   COMPLETED: "bg-blue-100 text-blue-700 hover:bg-blue-100",
@@ -49,12 +49,13 @@ function StatusBadge({ status }: { status: string | null }) {
   if (!status) {
     return (
       <Badge variant="outline" className="text-muted-foreground">
-        Project deleted
+        Unknown
       </Badge>
     );
   }
   return (
     <Badge
+      variant="outline"
       className={
         statusStyles[status] ?? "bg-gray-100 text-gray-700 hover:bg-gray-100"
       }
@@ -64,12 +65,12 @@ function StatusBadge({ status }: { status: string | null }) {
   );
 }
 
-export default async function HistoryPage() {
+async function ProjectHistoryTable() {
   const history = await getHistory();
 
   if (history === null) {
     return (
-      <div className="flex min-h-[60vh] items-center justify-center">
+      <div className="flex min-h-[40vh] items-center justify-center">
         <p className="text-muted-foreground">
           Please sign in to view your project history.
         </p>
@@ -77,9 +78,66 @@ export default async function HistoryPage() {
     );
   }
 
+  if (history.length === 0) {
+    return (
+      <Card>
+        <CardContent className="flex flex-col items-center justify-center gap-3 py-16">
+          <Briefcase className="h-10 w-10 text-muted-foreground" />
+          <p className="text-muted-foreground">No project history yet.</p>
+        </CardContent>
+      </Card>
+    );
+  }
+
   return (
-    <div className="mx-auto max-w-5xl px-4 py-20 ">
-      <div className="mb-8 ">
+    <Card className="rounded-xl border-border/60 overflow-hidden shadow-sm">
+      <CardContent className="p-0">
+        <Table>
+          <TableHeader>
+            <TableRow className="bg-muted/30">
+              <TableHead>Project</TableHead>
+              <TableHead>Role</TableHead>
+              <TableHead>Start</TableHead>
+              <TableHead>End</TableHead>
+              <TableHead>Duration</TableHead>
+              <TableHead className="text-right">Status</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {history.map((item) => (
+              <TableRow key={item.id}>
+                <TableCell className="font-medium">
+                  {item.projectName}
+                </TableCell>
+                <TableCell>{item.roleOnProject}</TableCell>
+                <TableCell className="text-muted-foreground">
+                  <span className="inline-flex items-center gap-1.5">
+                    <CalendarDays className="h-3.5 w-3.5" />
+                    {formatDate(item.startDate)}
+                  </span>
+                </TableCell>
+                <TableCell className="text-muted-foreground">
+                  {formatDate(item.endDate)}
+                </TableCell>
+                <TableCell className="text-muted-foreground">
+                  {getDuration(item.startDate, item.endDate)}
+                </TableCell>
+                <TableCell className="text-right">
+                  <StatusBadge status={item.project?.status ?? null} />
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </CardContent>
+    </Card>
+  );
+}
+
+export default function HistoryPage() {
+  return (
+    <div className="mx-auto max-w-5xl px-4 py-12 space-y-6">
+      <div>
         <h1 className="text-2xl font-semibold tracking-tight">
           Project History
         </h1>
@@ -88,57 +146,17 @@ export default async function HistoryPage() {
         </p>
       </div>
 
-      <Suspense fallback={<div>Loading...</div>}>
-        {!history ? (
-          <Card>
-            <CardContent className="flex flex-col items-center justify-center gap-3 py-16">
-              <Briefcase className="h-10 w-10 text-muted-foreground" />
-              <p className="text-muted-foreground">No project history yet.</p>
-            </CardContent>
-          </Card>
-        ) : (
-          <Card>
-            <CardContent className="py-2">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Project</TableHead>
-                    <TableHead>Role</TableHead>
-                    <TableHead>Start</TableHead>
-                    <TableHead>End</TableHead>
-                    <TableHead>Duration</TableHead>
-                    <TableHead className="text-right">Status</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {history.map((item) => (
-                    <TableRow key={item.id}>
-                      <TableCell className="font-medium">
-                        {item.projectName}
-                      </TableCell>
-                      <TableCell>{item.roleOnProject}</TableCell>
-                      <TableCell className="text-muted-foreground">
-                        <span className="inline-flex items-center gap-1.5">
-                          <CalendarDays className="h-3.5 w-3.5" />
-                          {formatDate(item.startDate)}
-                        </span>
-                      </TableCell>
-                      <TableCell className="text-muted-foreground">
-                        {formatDate(item.endDate)}
-                      </TableCell>
-                      <TableCell className="text-muted-foreground">
-                        {getDuration(item.startDate, item.endDate)}
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <StatusBadge status={item.project?.status ?? null} />
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </CardContent>
-          </Card>
-        )}
+      <Suspense
+        fallback={
+          <TableSkeleton
+            columns={6}
+            rows={6}
+            hasSearch={false}
+            hasAction={false}
+          />
+        }
+      >
+        <ProjectHistoryTable />
       </Suspense>
     </div>
   );
