@@ -14,6 +14,9 @@ import {
   onProjectUpdatedIncremental,
   onProjectDeletedIncremental,
 } from "@/lib/dashboard-metrics";
+import { withIdempotency } from "@/lib/idempotency";
+import { recordAuditEvent } from "@/lib/audit";
+import { measureLatency } from "@/lib/telemetry";
 
 // Update this if the projects table lives at a different route.
 const PROJECTS_PATH = "/projects";
@@ -227,62 +230,77 @@ export async function getProjectStatusCounts(): Promise<
   }
 }
 
-// CREATE
-export async function createProject(input: {
-  name: string;
-  status: ProjectStatus;
-  deliveryDate?: Date | null;
-}) {
+// CREATE (Supports idempotency key to prevent accidental duplicate creations - DDIA Ch 13)
+export async function createProject(
+  input: {
+    name: string;
+    status: ProjectStatus;
+    deliveryDate?: Date | null;
+  },
+  idempotencyKey?: string,
+) {
   const name = input.name.trim();
   if (!name) {
     return { success: false, error: "Project name is required." } as const;
   }
 
   try {
-    const project = await db.project.create({
-      data: {
-        name,
-        status: input.status,
-        deliveryDate: input.deliveryDate ?? null,
-      },
+    return await measureLatency("project:create", async () => {
+      return await withIdempotency(
+        {
+          key: idempotencyKey,
+          action: "project:create",
+        },
+        async () => {
+          const project = await db.project.create({
+            data: {
+              name,
+              status: input.status,
+              deliveryDate: input.deliveryDate ?? null,
+            },
+          });
+
+          // DDIA Chapter 12 & 13: Append-Only Audit Event
+          await recordAuditEvent({
+            entityType: "PROJECT",
+            entityId: project.id,
+            action: "CREATE",
+            payload: { name: project.name, status: project.status },
+          });
+
+          // Incrementally update saved dashboard calculations with the new project
+          await onProjectCreatedIncremental(project);
+
+          // Every project gets exactly one sheet of each kind: a Progress
+          // sheet ("FiAv-{project name}"), an ITS sheet
+          // ("FiAv-{project name} — ITS"), and an IQA sheet
+          // ("FiAv-{project name} — IQA").
+          try {
+            await createSheetsForProject(project.id, project.name);
+          } catch (sheetError) {
+            console.error("Project created but sheet creation failed", sheetError);
+          }
+
+          revalidatePath(PROJECTS_PATH);
+          revalidatePath(SHEETS_PATH);
+          revalidatePath(ITS_PATH);
+          revalidatePath(IQA_PATH);
+
+          return {
+            success: true,
+            project: {
+              ...project,
+              deliveryDate: project.deliveryDate
+                ? project.deliveryDate.toISOString()
+                : null,
+              createdAt: project.createdAt.toISOString(),
+              updatedAt: project.updatedAt.toISOString(),
+              progress: 0,
+            },
+          } as const;
+        },
+      );
     });
-
-    // Incrementally update saved dashboard calculations with the new project
-    await onProjectCreatedIncremental(project);
-
-    // Every project gets exactly one sheet of each kind: a Progress
-    // sheet ("FiAv-{project name}"), an ITS sheet
-    // ("FiAv-{project name} — ITS"), and an IQA sheet
-    // ("FiAv-{project name} — IQA"). If this fails, the project still
-    // exists but is missing a sheet — surface it rather than silently
-    // swallowing it.
-    try {
-      await createSheetsForProject(project.id, project.name);
-    } catch (sheetError) {
-      console.error("Project created but sheet creation failed", sheetError);
-    }
-
-    revalidatePath(PROJECTS_PATH);
-    revalidatePath(SHEETS_PATH);
-    revalidatePath(ITS_PATH);
-    revalidatePath(IQA_PATH);
-    // progress is always 0 right after creation - the Progress sheet was
-    // just created above with no rows yet, so there's nothing delivered.
-    // All dates are converted to strings here since Project
-    // (features/projects-columns.tsx) expects dates as serialized
-    // strings, matching how project rows normally reach the client.
-    return {
-      success: true,
-      project: {
-        ...project,
-        deliveryDate: project.deliveryDate
-          ? project.deliveryDate.toISOString()
-          : null,
-        createdAt: project.createdAt.toISOString(),
-        updatedAt: project.updatedAt.toISOString(),
-        progress: 0,
-      },
-    } as const;
   } catch (error) {
     console.error("Failed to create project", error);
     return { success: false, error: "Failed to create project." } as const;

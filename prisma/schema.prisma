@@ -34,6 +34,7 @@ model Sheet {
   kind      SheetKind @default(PROGRESS)
   columns   Json
   rows      Json
+  version   Int       @default(1)
   projectId String?
   project   Project?  @relation(fields: [projectId], references: [id],onDelete: SetNull)
   createdAt DateTime  @default(now())
@@ -64,6 +65,7 @@ model Task {
   id            String      @id @default(uuid())
   title         String
   status        TaskStatus  @default(IN_PROGRESS)
+  version       Int         @default(1)
   projectId     String
   estimatedDays Float?
   createdAt     DateTime    @default(now())
@@ -180,6 +182,36 @@ model DashboardCalculation {
   key       String   @id
   data      Json
   updatedAt DateTime @updatedAt
+}
+
+// DDIA Chapter 13: End-to-End Idempotence with Client Request IDs
+model IdempotencyKey {
+  key       String   @id
+  action    String
+  userId    String?
+  status    String   // "PENDING" | "SUCCESS" | "FAILED"
+  result    Json?
+  error     String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  expiresAt DateTime
+
+  @@index([createdAt])
+}
+
+// DDIA Chapter 12 & 13: Immutable Audit Event Log (Systems of Record & Event Sourcing)
+model AuditEvent {
+  id         String   @id @default(uuid())
+  entityType String   // "SHEET" | "TASK" | "PROJECT" | "ASSIGNMENT"
+  entityId   String
+  action     String   // "CREATE" | "UPDATE" | "DELETE" | "STATUS_CHANGE"
+  actorId    String?
+  actorEmail String?
+  payload    Json?    // Snapshot / diff / parameters
+  createdAt  DateTime @default(now())
+
+  @@index([entityType, entityId])
+  @@index([createdAt])
 }
 
 

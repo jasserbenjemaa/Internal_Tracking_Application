@@ -698,12 +698,11 @@ const SheetTable = ({
   // Gate autosave until the initial load has resolved, so we don't
   // immediately overwrite saved data with the default seed/buffer.
   const [isLoaded, setIsLoaded] = useState(false);
-  // Not rendered anywhere yet (failures are only logged to the console), so
-  // only the setter is bound. Bind the first element again if you add a
-  // "Saving… / Saved / Error" indicator to the UI.
-  const [, setSaveStatus] = useState<"idle" | "saving" | "saved" | "error">(
+  // DDIA Chapter 8: Optimistic Concurrency Control (OCC) save status & conflict tracking
+  const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "error" | "conflict">(
     "idle",
   );
+  const sheetVersionRef = useRef<number>(1);
 
   // Users for the Author LLR / Author LLT autocomplete dropdowns. Scoped
   // to consultants assigned to this sheet's project — refetched whenever
@@ -790,22 +789,27 @@ const SheetTable = ({
         const saved = await loadSheet(sheetId);
         if (cancelled) return;
 
-        if (saved && saved.rows.length > 0) {
-          const loadedColumns: SizedGridColumn[] =
-            saved.columns.length > 0
-              ? saved.columns.map((c) => ({
-                  title: c.title,
-                  id: c.id,
-                  width: c.width ?? 120,
-                }))
-              : defaultColumnsRef.current;
+        if (saved) {
+          if (typeof saved.version === "number") {
+            sheetVersionRef.current = saved.version;
+          }
+          if (saved.rows.length > 0) {
+            const loadedColumns: SizedGridColumn[] =
+              saved.columns.length > 0
+                ? saved.columns.map((c) => ({
+                    title: c.title,
+                    id: c.id,
+                    width: c.width ?? 120,
+                  }))
+                : defaultColumnsRef.current;
 
-          setColumns(loadedColumns);
-          // Saved rows now already include whatever blank rows were on the
-          // sheet at last save (we save data as-is, not just filled rows),
-          // so no extra padding is added here — doing so would make the
-          // sheet grow a little more every time it's loaded and saved.
-          setData(saved.rows);
+            setColumns(loadedColumns);
+            // Saved rows now already include whatever blank rows were on the
+            // sheet at last save (we save data as-is, not just filled rows),
+            // so no extra padding is added here — doing so would make the
+            // sheet grow a little more every time it's loaded and saved.
+            setData(saved.rows);
+          }
         }
         // If nothing saved yet, keep the default seed/buffer that's
         // already in state — this becomes the first autosave.
@@ -1141,8 +1145,16 @@ const SheetTable = ({
             width: c.width,
           })),
         nextData,
+        sheetVersionRef.current,
       )
-        .then(() => setSaveStatus("saved"))
+        .then((res) => {
+          if (res.conflict) {
+            setSaveStatus("conflict");
+          } else if (res.success) {
+            sheetVersionRef.current = res.version;
+            setSaveStatus("saved");
+          }
+        })
         .catch((err) => {
           console.error("Failed to save sheet", err);
           setSaveStatus("error");
@@ -1642,7 +1654,7 @@ const SheetTable = ({
     saveTimeoutRef.current = setTimeout(async () => {
       setSaveStatus("saving");
       try {
-        await saveSheet(
+        const res = await saveSheet(
           sheetId,
           columns
             .filter((c) => c.id)
@@ -1652,8 +1664,14 @@ const SheetTable = ({
               width: c.width,
             })),
           data,
+          sheetVersionRef.current,
         );
-        setSaveStatus("saved");
+        if (res.conflict) {
+          setSaveStatus("conflict");
+        } else if (res.success) {
+          sheetVersionRef.current = res.version;
+          setSaveStatus("saved");
+        }
       } catch (err) {
         console.error("Failed to save sheet", err);
         setSaveStatus("error");
@@ -1946,6 +1964,21 @@ const SheetTable = ({
             }}
           >
             Clear all filters
+          </button>
+        </div>
+      )}
+      {saveStatus === "conflict" && (
+        <div className="flex items-center justify-between px-3 py-2 mb-2 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-xs shadow-xs animate-in fade-in">
+          <div className="flex items-center gap-2">
+            <span className="font-semibold text-amber-700">⚠️ Concurrency Conflict (DDIA Ch 8):</span>
+            <span>Another user or session modified this sheet. Your changes were withheld to prevent clobbering their data.</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="px-2.5 py-1 rounded bg-amber-600 text-white font-medium hover:bg-amber-700 transition cursor-pointer text-xs"
+          >
+            Reload Latest Changes
           </button>
         </div>
       )}

@@ -6,10 +6,24 @@ import { projectSheetName } from "@/lib/sheet-naming";
 import { getSession } from "@/lib/auth";
 import type { TaskStatus, SheetKind } from "@/app/generated/prisma/enums";
 import { onSheetSavedIncremental, onSheetDeletedIncremental } from "@/lib/dashboard-metrics";
+import { withIdempotency } from "@/lib/idempotency";
+import { recordAuditEvent } from "@/lib/audit";
+import { measureLatency } from "@/lib/telemetry";
 
 export type SavedColumn = { id: string; title: string; width?: number };
 export type SavedRow = Record<string, string>;
 export type SheetTab = { id: string; name: string; projectId: string | null };
+export type SheetLoadResult = {
+  columns: SavedColumn[];
+  rows: SavedRow[];
+  version: number;
+};
+export type SaveSheetResult = {
+  success: boolean;
+  version: number;
+  conflict?: boolean;
+  message?: string;
+};
 
 const SHEETS_PATH = "/sheets";
 const ITS_PATH = "/its";
@@ -54,15 +68,18 @@ async function assertSheetAccess(sheetId: string): Promise<void> {
 
 export async function loadSheet(
   sheetId: string,
-): Promise<{ columns: SavedColumn[]; rows: SavedRow[] } | null> {
+): Promise<SheetLoadResult | null> {
   await assertSheetAccess(sheetId);
 
-  const sheet = await db.sheet.findUnique({ where: { id: sheetId } });
-  if (!sheet) return null;
-  return {
-    columns: (sheet.columns as SavedColumn[]) ?? [],
-    rows: (sheet.rows as SavedRow[]) ?? [],
-  };
+  return measureLatency("sheet:load", async () => {
+    const sheet = await db.sheet.findUnique({ where: { id: sheetId } });
+    if (!sheet) return null;
+    return {
+      columns: (sheet.columns as SavedColumn[]) ?? [],
+      rows: (sheet.rows as SavedRow[]) ?? [],
+      version: sheet.version ?? 1,
+    };
+  });
 }
 
 // ---- Sheet -> Task sync -------------------------------------------------
@@ -202,26 +219,111 @@ export async function saveSheet(
   sheetId: string,
   columns: SavedColumn[],
   rows: SavedRow[],
-): Promise<void> {
+  expectedVersion?: number,
+  idempotencyKey?: string,
+): Promise<SaveSheetResult> {
+  const userId = await requireCurrentUserId();
   await assertSheetAccess(sheetId);
 
-  const sheet = await db.sheet.upsert({
-    where: { id: sheetId },
-    update: { columns, rows },
-    create: { id: sheetId, columns, rows },
-    select: { projectId: true, kind: true },
+  return measureLatency("sheet:save", async () => {
+    return withIdempotency(
+      {
+        key: idempotencyKey,
+        action: "sheet:save",
+        userId,
+      },
+      async (): Promise<SaveSheetResult> => {
+        // DDIA Chapter 8: Optimistic Concurrency Control (OCC) / CAS to prevent lost updates
+        if (typeof expectedVersion === "number") {
+          const updateResult = await db.sheet.updateMany({
+            where: { id: sheetId, version: expectedVersion },
+            data: {
+              columns,
+              rows,
+              version: { increment: 1 },
+            },
+          });
+
+          if (updateResult.count === 0) {
+            // Concurrency conflict detected!
+            const current = await db.sheet.findUnique({
+              where: { id: sheetId },
+              select: { version: true, projectId: true, kind: true },
+            });
+
+            if (current) {
+              await recordAuditEvent({
+                entityType: "SHEET",
+                entityId: sheetId,
+                action: "CONCURRENCY_CONFLICT",
+                actorId: userId,
+                payload: {
+                  expectedVersion,
+                  actualVersion: current.version,
+                  projectId: current.projectId,
+                },
+              });
+
+              return {
+                success: false,
+                conflict: true,
+                version: current.version,
+                message: `Concurrent update conflict: Sheet was updated elsewhere (current v${current.version}, client v${expectedVersion}).`,
+              };
+            }
+          }
+        }
+
+        // If no expectedVersion was passed or creating brand new sheet
+        const sheet = await db.sheet.upsert({
+          where: { id: sheetId },
+          update: {
+            columns,
+            rows,
+            version: { increment: 1 },
+          },
+          create: {
+            id: sheetId,
+            columns,
+            rows,
+            version: 1,
+          },
+          select: { id: true, projectId: true, kind: true, version: true },
+        });
+
+        // Audit Event (DDIA Chapter 12 & 13: Append-Only Audit Log)
+        await recordAuditEvent({
+          entityType: "SHEET",
+          entityId: sheetId,
+          action: "UPDATE",
+          actorId: userId,
+          payload: {
+            version: sheet.version,
+            rowCount: rows.length,
+            columnCount: columns.length,
+            kind: sheet.kind,
+            projectId: sheet.projectId,
+          },
+        });
+
+        // Only project-linked sheets drive Task rows — a standalone sheet
+        // (projectId: null) has no Project to attach Tasks to.
+        if (sheet.projectId) {
+          await syncSheetRowsToTasks(sheet.projectId, rows);
+        }
+
+        // Incrementally update saved calculations for Progress sheet
+        if (sheet.kind === "PROGRESS") {
+          await onSheetSavedIncremental(sheetId, sheet.projectId, rows as any);
+        }
+
+        return {
+          success: true,
+          version: sheet.version,
+        };
+      },
+    );
   });
-
-  // Only project-linked sheets drive Task rows — a standalone sheet
-  // (projectId: null) has no Project to attach Tasks to.
-  if (sheet.projectId) {
-    await syncSheetRowsToTasks(sheet.projectId, rows);
-  }
-
-  // Incrementally update saved calculations for Progress sheet
-  if (sheet.kind === "PROGRESS") {
-    await onSheetSavedIncremental(sheetId, sheet.projectId, rows as any);
-  }
 }
 
 // ---- Task -> Sheet status sync ------------------------------------------

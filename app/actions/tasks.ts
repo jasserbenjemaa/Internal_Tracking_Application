@@ -6,6 +6,9 @@ import { getSession } from "@/lib/auth";
 import { syncTaskStatusToSheetRow } from "./sheet";
 import type { Task, TaskStatus } from "@/features/components/data-kanban";
 import { onTaskStatusChangedIncremental } from "@/lib/dashboard-metrics";
+import { withIdempotency } from "@/lib/idempotency";
+import { recordAuditEvent } from "@/lib/audit";
+import { measureLatency } from "@/lib/telemetry";
 
 async function requireCurrentUserId(): Promise<string> {
   const session = await getSession();
@@ -141,48 +144,88 @@ async function assertTaskAccess(
 }
 
 // Persists a Kanban drag: moving a card to a new column updates
-// Task.status. Called from the client right after the optimistic local
-// state update in features/components/task-board.tsx, so on failure the
-// caller reverts that one task's status back to `previousStatus` — this
-// action doesn't need to return the reverted value itself.
+// Task.status. Implements DDIA Chapter 8 (OCC) & Chapter 13 (Idempotency, Audit Log).
 export async function updateTaskStatus(
   taskId: string,
   status: TaskStatus,
-): Promise<{ success: true } | { success: false; error: string }> {
+  expectedVersion?: number,
+  idempotencyKey?: string,
+): Promise<{ success: true; version?: number } | { success: false; error: string }> {
   try {
     const userId = await requireCurrentUserId();
 
-    const [user, task] = await Promise.all([
-      db.user.findUnique({ where: { id: userId }, select: { role: true } }),
-      db.task.findUnique({
-        where: { id: taskId },
-        select: {
-          status: true,
-          projectId: true,
-          sheetRowId: true,
-          assigneeLLRId: true,
-          assigneeLLTId: true,
+    return await measureLatency("task:updateStatus", async () => {
+      return await withIdempotency(
+        {
+          key: idempotencyKey,
+          action: "task:updateStatus",
+          userId,
         },
-      }),
-    ]);
-    if (!user) return { success: false, error: "User not found." };
-    if (!task) return { success: false, error: "Task not found." };
+        async () => {
+          const [user, task] = await Promise.all([
+            db.user.findUnique({ where: { id: userId }, select: { role: true, email: true } }),
+            db.task.findUnique({
+              where: { id: taskId },
+              select: {
+                status: true,
+                version: true,
+                projectId: true,
+                sheetRowId: true,
+                assigneeLLRId: true,
+                assigneeLLTId: true,
+              },
+            }),
+          ]);
+          if (!user) return { success: false, error: "User not found." };
+          if (!task) return { success: false, error: "Task not found." };
 
-    await assertTaskAccess(userId, user.role, task);
-    await db.task.update({ where: { id: taskId }, data: { status } });
+          await assertTaskAccess(userId, user.role, task);
 
-    // Keep the sheet's own status cell in sync so a later saveSheet()
-    // doesn't read the stale cell and flip this right back — see
-    // syncTaskStatusToSheetRow in sheet.ts.
-    await syncTaskStatusToSheetRow(task.projectId, task.sheetRowId, status);
+          // OCC CAS check if expectedVersion was supplied (DDIA Ch 8)
+          if (typeof expectedVersion === "number") {
+            const updateCount = await db.task.updateMany({
+              where: { id: taskId, version: expectedVersion },
+              data: { status, version: { increment: 1 } },
+            });
+            if (updateCount.count === 0) {
+              return {
+                success: false,
+                error: "Task was concurrently updated by another user or session.",
+              };
+            }
+          } else {
+            await db.task.update({
+              where: { id: taskId },
+              data: { status, version: { increment: 1 } },
+            });
+          }
 
-    // Incrementally adjust saved dashboard calculations without full recalculations
-    await onTaskStatusChangedIncremental(task.projectId, task.status, status);
+          // DDIA Chapter 12 & 13: Append-Only Audit Event
+          await recordAuditEvent({
+            entityType: "TASK",
+            entityId: taskId,
+            action: "STATUS_CHANGE",
+            actorId: userId,
+            actorEmail: user.email,
+            payload: {
+              previousStatus: task.status,
+              newStatus: status,
+              projectId: task.projectId,
+            },
+          });
 
-    // Adjust to match wherever your task board route actually lives
-    // (the error trace you shared showed app/(dashboard)/personal-sheet).
-    revalidatePath("/personal-sheet");
-    return { success: true };
+          // Keep the sheet's own status cell in sync so a later saveSheet()
+          // doesn't read the stale cell and flip this right back
+          await syncTaskStatusToSheetRow(task.projectId, task.sheetRowId, status);
+
+          // Incrementally adjust saved dashboard calculations without full recalculations
+          await onTaskStatusChangedIncremental(task.projectId, task.status, status);
+
+          revalidatePath("/personal-sheet");
+          return { success: true, version: task.version + 1 };
+        },
+      );
+    });
   } catch (error) {
     console.error("Failed to update task status", error);
     const message =
